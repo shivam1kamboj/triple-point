@@ -4,10 +4,15 @@ permissions:
   contents: read
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04 is fixed on purpose: GitHub's newer machines do not offer Python 3.9.
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        python: ["3.9", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.9" }
+        with:
+          python-version: ${{ matrix.python }}
       - run: pip install pytest
       - run: python -m pytest -q
