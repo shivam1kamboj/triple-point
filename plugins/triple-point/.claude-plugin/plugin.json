@@ -1,0 +1,8 @@
+{
+  "name": "triple-point",
+  "version": "0.1.0",
+  "description": "Run a project with two or more AI runners, independent reviews and a three-member board: you and two AI models",
+  "author": { "name": "Shivam Kamboj" },
+  "license": "MIT",
+  "keywords": ["workflow", "tickets", "review", "multi-agent", "quality-gate"]
+}

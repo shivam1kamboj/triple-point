@@ -1,0 +1,13 @@
+{
+  "description": "Shows the one-page guide once, in the first session after installing",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/welcome.py\"", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
