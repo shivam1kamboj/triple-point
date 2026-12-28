@@ -22,7 +22,7 @@ The ticket says which hat to wear. Read its playbook in `control/playbooks/`: `b
 - Every result is a test, a file or a number written down. Nothing lives only in chat.
 
 ## Before you stop
-1. `bash control/gate.sh` must say GREEN.
+1. `bash control/gate.sh` must say GREEN. The board tool runs it again on your commit and refuses the review if it is red.
 2. Update the ticket's Handoff, so another runner could continue from it alone.
 3. Commit your files, then: `python3 control/board.py move T-NNN review --runner <you> --commit <hash> --note "check first: ..."`
 4. `python3 control/board.py sync --runner <you>`

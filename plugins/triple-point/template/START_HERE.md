@@ -2,7 +2,7 @@
 
 **Three seats on the board:** you, plus two AI models from different companies (strategist and third seat).
 **Two or more runners:** AI coding tools that build and review. A runner never reviews its own work.
-**One gate:** nothing is reviewed until your tests are green.
+**One gate:** nothing is reviewed until your tests are green. The board tool checks it.
 
 ## Every day, three steps
 

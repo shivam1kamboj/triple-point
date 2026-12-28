@@ -19,6 +19,8 @@ Board members
     decide  D-001 accept|reject --note "..."                      (owner only, when the board can't agree)
     check                                     check everything and write control/BOARD.md
 
+A ticket goes to review, and from review to done, only when control/gate.sh is green on its commit. The tool runs the gate itself.
+
 The tool trusts the names it is given. It keeps honest runners in order; it is not a security control.
 """
 from __future__ import annotations
@@ -279,6 +281,31 @@ def commit_ok(c):
     return subprocess.run(["git", "-C", str(root()), "cat-file", "-e", c + "^{commit}"], capture_output=True).returncode == 0
 
 
+def gate(commit):
+    """Run the project's gate on exactly this commit; stop here if it is red. Never call this inside Lock: tests can be slow."""
+    if commit == NONE:
+        sys.exit("no commit is recorded, so the gate has nothing to check")
+    print(f"running the gate on {commit} (as long as your tests take) ...", flush=True)
+    try:
+        p = subprocess.run(["bash", str(root() / "control" / "gate.sh"), "--commit", commit], cwd=root(), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    except OSError as e:
+        sys.exit(f"the gate could not run ({e}); nothing was changed")
+    if p.returncode != 0:
+        print("\n".join(p.stdout.splitlines()[-25:]))
+        sys.exit(f"the gate is RED on {commit}; nothing was changed")
+
+
+def state(t):
+    return t["status"], t["owner"], t["commit"]
+
+
+def unchanged(t, before):
+    """The gate ran without the lock, so another runner may have changed the ticket meanwhile."""
+    if state(t) != before:
+        sys.exit(f"{t['id']} changed while the gate ran; look at it and try again")
+
+
 def plan(ts, r):
     chores = [t for t in ts if t["status"] == "review" and r in t.names("built_by") and t["commit"] == NONE]
     mine = [t for t in ts if t["owner"] == r and t["status"] in ("doing", "review")]
@@ -362,64 +389,92 @@ def cmd_claim(a):
     return 0
 
 
-def cmd_move(a):
+def apply_move(ts, a):
+    """Check the rules and change the ticket in memory. cmd_move saves it."""
     r, to = runner(a), a.status
+    t = find(ts, a.id)
+    frm, boss, ok = t["status"], r in OWNERS, False
+    if a.commit:
+        if not commit_ok(a.commit):
+            sys.exit(f"{a.commit} is not a commit in this project")
+        t["commit"] = a.commit
+    if frm == "doing" and t["owner"] == r and to in ("review", "ready", "blocked"):
+        if to == "review" and t["commit"] == NONE:
+            sys.exit("give --commit <hash>: the reviewer checks exactly that commit")
+        if to != "review" and not a.note:
+            sys.exit("give --note: what is done and what is next")
+        ok = True
+    elif frm == "review" and to in ("done", "ready", "blocked"):
+        if r in t.names("built_by"):
+            sys.exit(f"{r} worked on {t['id']}; the verdict must come from someone else")
+        if t["owner"] not in (NONE, r) and r != "owner":
+            sys.exit(f"{t['owner']} is reviewing {t['id']}")
+        if not a.note:
+            sys.exit("a verdict needs --note: PASS and what you recomputed, or the findings")
+        if to == "ready" and t.body.count("] review -> ready") >= MAX_ROUNDS and r != "owner":
+            sys.exit(f"{t['id']} has had {MAX_ROUNDS} rounds; move it to blocked, and the owner decides")
+        t["reviewer"], ok = r, True
+    elif frm == "blocked" and to in ("ready", "done"):
+        if to == "done" and (not boss or not a.note):
+            sys.exit("only the owner closes a blocked ticket, with --note")
+        ok = boss or t["owner"] == r
+        if to == "done" and t["reviewer"] == NONE:
+            t["reviewer"] = r
+    elif boss and frm != "done" and (to == "backlog" or (frm, to) == ("backlog", "ready")):
+        ok = True
+    if not ok:
+        sys.exit(f"{r} can't move {t['id']} from {frm} to {to}" + ("" if boss else "; approvals are the owner's"))
+    if to != "blocked" or frm == "review":
+        t["owner"] = NONE
+    if to in ("ready", "backlog") and frm in ("review", "blocked"):
+        t["reviewer"] = t["commit"] = NONE  # the fix gets a new commit and a fresh review
+    t["status"] = to
+    return t, frm
+
+
+def cmd_move(a):
+    r, to, ts = runner(a), a.status, load()
+    before = state(find(ts, a.id))
+    t, frm = apply_move(ts, a)  # a move that breaks a rule stops here, before the gate
+    gated = to == "review" or (frm, to) == ("review", "done")
+    if gated:
+        gate(t["commit"])
     with Lock():
         ts = load()
-        t = find(ts, a.id)
-        frm, boss, ok = t["status"], r in OWNERS, False
-        if a.commit:
-            if not commit_ok(a.commit):
-                sys.exit(f"{a.commit} is not a commit in this project")
-            t["commit"] = a.commit
-        if frm == "doing" and t["owner"] == r and to in ("review", "ready", "blocked"):
-            if to == "review" and t["commit"] == NONE:
-                sys.exit("give --commit <hash>: the reviewer checks exactly that commit")
-            if to != "review" and not a.note:
-                sys.exit("give --note: what is done and what is next")
-            ok = True
-        elif frm == "review" and to in ("done", "ready", "blocked"):
-            if r in t.names("built_by"):
-                sys.exit(f"{r} worked on {t['id']}; the verdict must come from someone else")
-            if t["owner"] not in (NONE, r) and r != "owner":
-                sys.exit(f"{t['owner']} is reviewing {t['id']}")
-            if not a.note:
-                sys.exit("a verdict needs --note: PASS and what you recomputed, or the findings")
-            if to == "ready" and t.body.count("] review -> ready") >= MAX_ROUNDS and r != "owner":
-                sys.exit(f"{t['id']} has had {MAX_ROUNDS} rounds; move it to blocked, and the owner decides")
-            t["reviewer"], ok = r, True
-        elif frm == "blocked" and to in ("ready", "done"):
-            if to == "done" and (not boss or not a.note):
-                sys.exit("only the owner closes a blocked ticket, with --note")
-            ok = boss or t["owner"] == r
-            if to == "done" and t["reviewer"] == NONE:
-                t["reviewer"] = r
-        elif boss and frm != "done" and (to == "backlog" or (frm, to) == ("backlog", "ready")):
-            ok = True
-        if not ok:
-            sys.exit(f"{r} can't move {t['id']} from {frm} to {to}" + ("" if boss else "; approvals are the owner's"))
-        if to != "blocked" or frm == "review":
-            t["owner"] = NONE
-        if to in ("ready", "backlog") and frm in ("review", "blocked"):
-            t["reviewer"] = t["commit"] = NONE  # the fix gets a new commit and a fresh review
-        t["status"] = to
-        t.log(r, f"{frm} -> {to}" + (f": {a.note}" if a.note else ""))
+        unchanged(find(ts, a.id), before)
+        t, frm = apply_move(ts, a)
+        if gated:
+            t.log(r, f"gate GREEN on {t['commit']}")
+        by_owner = " (the owner accepted it without a gate check)" if (frm, to) == ("blocked", "done") else ""
+        t.log(r, f"{frm} -> {to}{by_owner}" + (f": {a.note}" if a.note else ""))
         t.save()
         write_board()
     print(f"{t['id']}: {frm} -> {to}")
     return 0
 
 
+def apply_commit(t, a):
+    if runner(a) not in t.names("built_by") or t["status"] not in ("doing", "review") or not commit_ok(a.commit):
+        sys.exit("only a builder of this open ticket records a real commit")
+    t["commit"] = a.commit
+
+
 def cmd_note(a):
     r = runner(a)
     if not a.note:
         sys.exit("give --note")
+    t = find(load(), a.id)
+    before, gated = state(t), bool(a.commit) and t["status"] == "review"
+    if gated:
+        apply_commit(t, a)
+        gate(a.commit)
     with Lock():
         t = find(load(), a.id)
         if a.commit:
-            if r not in t.names("built_by") or t["status"] not in ("doing", "review") or not commit_ok(a.commit):
-                sys.exit("only a builder of this open ticket records a real commit")
-            t["commit"] = a.commit
+            unchanged(t, before)
+            apply_commit(t, a)
+        if gated:
+            t.log(r, f"gate GREEN on {a.commit}")
         t.log(r, a.note)
         t.save()
     return 0

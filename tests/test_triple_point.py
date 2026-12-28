@@ -22,7 +22,8 @@ def proj(tmp_path):
     for c in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
         sh(tmp_path, "git", *c)
     sh(tmp_path, sys.executable, PLUGIN / "scripts/install.py", ".")
-    (tmp_path / "control/checks.sh").write_text("test -f good.txt\n")
+    # green when good.txt is in the commit; the gate must never run while the board is locked
+    (tmp_path / "control/checks.sh").write_text('test -f good.txt && test ! -e "$MAIN_ROOT/control/.board.lock"\n')
     (tmp_path / "good.txt").write_text("1\n")
     sh(tmp_path, "git", "add", "-A")
     sh(tmp_path, "git", "commit", "-qm", "start")
@@ -35,6 +36,28 @@ def board(p, *a, ok=True):
 
 def head(p):
     return sh(p, "git", "rev-parse", "--short", "HEAD").strip()
+
+
+def red_commit(p):
+    sh(p, "git", "rm", "-q", "good.txt")
+    sh(p, "git", "commit", "-qm", "break it", "--", "good.txt")
+    return head(p)
+
+
+def refused(p, *a):
+    """The board says no, and the ticket file is exactly as it was."""
+    f = next((p / "control/tickets").glob("T-001-*.md"))
+    was = f.read_bytes()
+    out = board(p, *a, ok=False)
+    assert f.read_bytes() == was
+    return out
+
+
+def in_review(p):
+    make(p, "First")
+    board(p, "claim", "T-001", "--runner", "claude")
+    board(p, "move", "T-001", "review", "--runner", "claude", "--commit", head(p))
+    return next((p / "control/tickets").glob("T-001-*.md"))
 
 
 def make(p, *titles, hat="builder", ready=True, extra=()):
@@ -143,6 +166,62 @@ def test_gate_checks_the_commit_not_the_folder(proj):
     (proj / "good.txt").unlink()
     assert "GATE: RED" in sh(proj, "bash", "control/gate.sh", ok=False)
     assert "GATE: GREEN" in sh(proj, "bash", "control/gate.sh", "--commit", h)
+
+
+def test_red_gate_refuses_review(proj):
+    make(proj, "First")
+    good, bad = head(proj), red_commit(proj)
+    board(proj, "claim", "T-001", "--runner", "claude")
+    out = refused(proj, "move", "T-001", "review", "--runner", "claude", "--commit", bad)
+    assert "GATE: RED" in out and f"the gate is RED on {bad}" in out
+    board(proj, "move", "T-001", "review", "--runner", "claude", "--commit", good)
+    assert field(proj, "T-001", "status") == "review"
+    assert f"[claude] gate GREEN on {good}" in next((proj / "control/tickets").glob("T-001-*")).read_text()
+
+
+def test_red_gate_refuses_done(proj):
+    f = in_review(proj)
+    good, bad = head(proj), red_commit(proj)
+    green = f.read_text()
+    for commit in (bad, "-"):  # red, or nothing recorded to check
+        f.write_text(green.replace(f"commit: {good}", f"commit: {commit}"))
+        for who in ("codex", "owner"):
+            refused(proj, "move", "T-001", "done", "--runner", who, "--note", "PASS")
+    f.write_text(green)
+    board(proj, "move", "T-001", "done", "--runner", "codex", "--note", "PASS")
+    assert field(proj, "T-001", "status") == "done" and f"[codex] gate GREEN on {good}" in f.read_text()
+
+
+def test_red_gate_refuses_a_new_commit_in_review(proj):
+    f = in_review(proj)
+    bad = red_commit(proj)
+    refused(proj, "note", "T-001", "--runner", "claude", "--note", "fixed", "--commit", bad)
+    (proj / "good.txt").write_text("2\n")
+    sh(proj, "git", "add", "good.txt")
+    sh(proj, "git", "commit", "-qm", "fix", "--", "good.txt")
+    board(proj, "note", "T-001", "--runner", "claude", "--note", "fixed", "--commit", head(proj))
+    assert field(proj, "T-001", "commit") == head(proj) and f"gate GREEN on {head(proj)}" in f.read_text()
+
+
+def test_owner_closes_a_blocked_ticket_without_the_gate(proj):
+    f = in_review(proj)
+    good, bad = head(proj), red_commit(proj)
+    board(proj, "move", "T-001", "blocked", "--runner", "codex", "--note", "ESCALATE: 1 open")
+    f.write_text(f.read_text().replace(f"commit: {good}", f"commit: {bad}"))
+    assert "running the gate" not in board(proj, "move", "T-001", "done", "--runner", "owner", "--note", "good enough")
+    assert field(proj, "T-001", "status") == "done" and "the owner accepted it without a gate check" in f.read_text()
+
+
+def test_a_ticket_that_changed_while_the_gate_ran_is_left_alone(proj):
+    # these checks stand in for another runner: they change the ticket while the gate runs
+    (proj / "control/checks.sh").write_text(
+        'cd "$MAIN_ROOT/control/tickets" && sed "s/^owner: .*/owner: gemini/" T-001-* > t && cat t > T-001-* && rm t\n')
+    sh(proj, "git", "commit", "-qm", "slow checks", "--", "control/checks.sh")
+    make(proj, "First")
+    board(proj, "claim", "T-001", "--runner", "claude")
+    out = board(proj, "move", "T-001", "review", "--runner", "claude", "--commit", head(proj), ok=False)
+    assert "changed while the gate ran" in out
+    assert (field(proj, "T-001", "status"), field(proj, "T-001", "owner"), field(proj, "T-001", "commit")) == ("doing", "gemini", "-")
 
 
 def test_sync_commits_only_the_board(proj):
