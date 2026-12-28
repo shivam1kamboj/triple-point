@@ -8,7 +8,7 @@ In physics, the triple point is the one condition where ice, water and vapor exi
 - **Two or more runners:** AI coding tools that build and review. A runner cannot review its own work.
 - **One gate:** the review is only available after your tests are green.
 
-I built [Circuit Breaker](https://github.com/shivam1kamboj/circuit-breaker) with the first version of it. This [3 minute video](https://github.com/shivam1kamboj/circuit-breaker/blob/main/video/workflow.mp4) shows how it works there.
+I built [Circuit Breaker](https://github.com/shivam1kamboj/circuit-breaker) with the first version of it. This [3 minute video](https://shivam1kamboj.github.io/circuit-breaker/video/workflow.mp4) shows how it works there.
 
 ## Install (Claude Code)
 
